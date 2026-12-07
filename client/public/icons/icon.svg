@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <rect width="512" height="512" rx="112" fill="#1d3928"/>
+  <path d="M75 358 188 181l73 114 48-70 128 133H75Z" fill="#83ad76"/>
+  <path d="m75 358 75-88 63 88H75Zm152 0 68-93 71 93H227Z" fill="#d8e5b8"/>
+  <circle cx="372" cy="132" r="40" fill="#e8a64c"/>
+  <text x="256" y="445" text-anchor="middle" font-family="sans-serif" font-weight="700" font-size="52" fill="#f4f4df">मित्र</text>
+</svg>

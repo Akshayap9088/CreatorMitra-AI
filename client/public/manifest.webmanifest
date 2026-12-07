@@ -1,0 +1,21 @@
+{
+  "id": "/",
+  "name": "Marathi Creator AI Studio",
+  "short_name": "CreatorMitra",
+  "description": "Satara Bloggers आणि Puneri Khaugalli साठी मराठी Creator Studio.",
+  "lang": "mr-IN",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "portrait-primary",
+  "background_color": "#111612",
+  "theme_color": "#111612",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}
