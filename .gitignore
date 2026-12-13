@@ -2,7 +2,10 @@ node_modules/
 dist/
 .env
 uploads/
+server/.tools/
 *.tsbuildinfo
+playwright-report/
+test-results/
 android/.gradle/
 android/build/
 android/app/build/

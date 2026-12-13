@@ -1,0 +1,20 @@
+{
+  "id": "/make-reel",
+  "name": "Make Reel · CreatorMitra",
+  "short_name": "Make Reel",
+  "description": "मराठी आणि English साठी स्वतंत्र Reel editor.",
+  "lang": "mr-IN",
+  "start_url": "/make-reel",
+  "scope": "/make-reel",
+  "display": "standalone",
+  "background_color": "#111612",
+  "theme_color": "#111612",
+  "icons": [
+    {
+      "src": "/icons/icon.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any maskable"
+    }
+  ]
+}

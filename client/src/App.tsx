@@ -1,4 +1,16 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ChangeEvent, CSSProperties, KeyboardEvent } from "react";
+import { transliterateMarathi } from "./marathi";
+import ResearchPanel from "./ResearchPanel";
+import ReelBuilder from "./ReelBuilder";
+import LogoStudio from "./LogoStudio";
+import { categoryNames, guides, matchingText, metaBestPractices } from "./creatorResearch";
+import type { Category } from "./creatorResearch";
+import { createVoiceOverScript } from "./voiceOverScript";
+import { generateReelVoice } from "./reelVoice";
+import { bundledFonts } from "./ReelSubtitleTools";
+import { useFontLibrary } from "./FontLibrary";
+import { prepareMarathiFont } from "./bundledFont";
 
 type Profile = "Satara Bloggers" | "Puneri Khaugalli";
 type Status = "मसुदा" | "नियोजित" | "शेड्यूल" | "प्रकाशित";
@@ -8,8 +20,9 @@ type CalendarItem = {
   title: string;
   date: string;
   status: Status;
+  content?: string;
 };
-type Provider = "demo" | "openai" | "gemini";
+type Provider = "auto" | "demo" | "openai" | "gemini";
 type Health = {
   status: string;
   aiConfigured: boolean;
@@ -20,7 +33,6 @@ type Health = {
 };
 type VideoAsset = { id: string; name: string; size: number; mimeType: string };
 type AudioAsset = { id: string; name: string; size: number; mimeType: string };
-type ContentFormat = "Reel script" | "Caption" | "Story";
 type ContentLanguage = "Marathi" | "English" | "Bilingual";
 type ThumbnailTemplate = "forest" | "saffron" | "royal";
 type InstallPrompt = Event & {
@@ -32,42 +44,90 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? "";
 const STORAGE_KEY = "creatormitra-calendar-v1";
 const profiles: Profile[] = ["Satara Bloggers", "Puneri Khaugalli"];
 const statusOptions: Status[] = ["मसुदा", "नियोजित", "शेड्यूल", "प्रकाशित"];
+const dashboard = "डॅशबोर्ड";
+const researchTab = "विषय संशोधन";
+const reelTab = "Reel Builder";
+const searchTab = "सर्वत्र शोधा";
+const logoTab = "Logo Studio";
+const navItems = [dashboard, "AI स्टुडिओ", researchTab, reelTab, logoTab, "व्हिडिओ", "Thumbnail", "Voice-over", "कॅलेंडर", "Instagram सेटअप"];
+const navIcons = ["⌂", "✳", "⌕", "◆", "✿", "▷", "▧", "♫", "▦", "◎"];
+const moduleKeywords: Record<string, string> = {
+  [dashboard]: "home dashboard आकडे सुरुवात",
+  "AI स्टुडिओ": "AI studio लेखन script caption prompt hashtags keyword कंटेंट",
+  [researchTab]: "research topic facts references Wikipedia माहिती शोध trend hooks tagline",
+  [reelTab]: "offline reel builder editor effects clips srt subtitles video export Marathi AI Auto Subtitle Caption Typography Fonts Project Templates Teleprompter",
+  [logoTab]: "logo brand sticker Marathi calligraphy AMS Infinity Pinterest मराठी लोगो अक्षररचना",
+  "व्हिडिओ": "video upload render FFmpeg subtitle transcript",
+  Thumbnail: "thumbnail cover image photo फोटो",
+  "Voice-over": "voice over mic audio recording आवाज narration",
+  "कॅलेंडर": "calendar schedule drafts मसुदे पोस्ट",
+  "Instagram सेटअप": "Instagram setup Meta professional API connection insights",
+};
+type TypingMode = "english" | "marathi" | "phonetic";
+type TextField = HTMLInputElement | HTMLTextAreaElement;
 
-function readCalendar(): CalendarItem[] {
+function readCalendar(): CalendarItem[] | null {
   try {
     const value = localStorage.getItem(STORAGE_KEY);
-    return value ? (JSON.parse(value) as CalendarItem[]) : [];
+    const items: unknown = value ? JSON.parse(value) : [];
+    return Array.isArray(items) ? items as CalendarItem[] : null;
   } catch {
-    return [];
+    return null;
   }
 }
 
 export default function App() {
+  const { fonts } = useFontLibrary();
+  const [creatorFont, setCreatorFont] = useState(() => localStorage.getItem("creatormitra:creator-font") || "Noto Sans Devanagari");
+  const [thumbnailFont, setThumbnailFont] = useState("");
+  const creatorFamilies = [...bundledFonts.map(([name]) => ({ id: name, name })), ...fonts];
+  useEffect(() => {
+    localStorage.setItem("creatormitra:creator-font", creatorFont);
+    void prepareMarathiFont(creatorFont, 700).catch(() => undefined);
+  }, [creatorFont, fonts.length]);
   const [profile, setProfile] = useState<Profile>(profiles[0]);
-  const [activeTab, setActiveTab] = useState("डॅशबोर्ड");
+  const [activeTab, setActiveTab] = useState(dashboard);
+  const [query, setQuery] = useState("");
+  const [globalQuery, setGlobalQuery] = useState("");
+  const [workspaceMenu, setWorkspaceMenu] = useState(false);
+  const [calendarStatus, setCalendarStatus] = useState<Status | "all">("all");
+  const [openedDraftId, setOpenedDraftId] = useState("");
+  const [categories, setCategories] = useState<Category[]>(["fort"]);
+  const [researchFilter, setResearchFilter] = useState("");
+  const [reelSeed, setReelSeed] = useState("");
+  const [incomingLogo, setIncomingLogo] = useState<File>();
+  const [advancedToken, setAdvancedToken] = useState("");
+  const [incomingFootage, setIncomingFootage] = useState<{ file: File; seconds: number; subtitles?: string }>();
+  const [typingMode, setTypingMode] = useState<TypingMode>("english");
+  const [refreshing, setRefreshing] = useState(false);
   const [health, setHealth] = useState<Health | null>(null);
-  const [provider, setProvider] = useState<Provider>("demo");
+  const [provider, setProvider] = useState<Provider>("auto");
   const [installPrompt, setInstallPrompt] = useState<InstallPrompt | null>(null);
-  const [calendar, setCalendar] = useState<CalendarItem[]>(readCalendar);
+  const [calendar, setCalendar] = useState<CalendarItem[]>(() => readCalendar() ?? []);
   const [topic, setTopic] = useState("");
-  const [tone, setTone] = useState("मैत्रीपूर्ण");
-  const [contentFormat, setContentFormat] = useState<ContentFormat>("Reel script");
+  const [tone, setTone] = useState("");
   const [language, setLanguage] = useState<ContentLanguage>("Marathi");
-  const [hookStyle, setHookStyle] = useState("Curiosity");
+  const [hookStyle, setHookStyle] = useState("");
   const [reelDuration, setReelDuration] = useState(30);
-  const [hashtagCount, setHashtagCount] = useState(12);
   const [place, setPlace] = useState("");
   const [business, setBusiness] = useState("");
   const [price, setPrice] = useState("");
   const [creatorNotes, setCreatorNotes] = useState("");
-  const [generated, setGenerated] = useState("");
+  const [studioTitle, setStudioTitle] = useState("");
+  const [script, setScript] = useState("");
+  const [scriptDetails, setScriptDetails] = useState<{ title: string; concept: string; tone: string } | null>(null);
+  const [autoAudio, setAutoAudio] = useState(false);
+  const [studioAudio, setStudioAudio] = useState("");
+  const [creatingAudio, setCreatingAudio] = useState(false);
   const [generating, setGenerating] = useState(false);
   const [message, setMessage] = useState("");
   const [video, setVideo] = useState<VideoAsset | null>(null);
   const [videoPreview, setVideoPreview] = useState("");
+  const uploadedVideo = useRef<File>();
   const [videoMeta, setVideoMeta] = useState("");
   const [transcript, setTranscript] = useState("");
   const [subtitles, setSubtitles] = useState("");
+  const [keepSubtitlesOnUpload, setKeepSubtitlesOnUpload] = useState(false);
   const [uploading, setUploading] = useState(false);
   const [reelTitle, setReelTitle] = useState("");
   const [rendering, setRendering] = useState(false);
@@ -90,22 +150,103 @@ export default function App() {
   const voiceRecorderRef = useRef<MediaRecorder | null>(null);
   const voiceStreamRef = useRef<MediaStream | null>(null);
   const voiceChunksRef = useRef<Blob[]>([]);
+  const workflowRef = useRef<HTMLDialogElement>(null);
+  const scriptResultRef = useRef<HTMLDivElement>(null);
+  const refreshRequest = useRef<AbortController | null>(null);
+  const generationRequest = useRef<AbortController | null>(null);
+  const audioRequest = useRef<AbortController | null>(null);
+  const workflowOpen = activeTab !== dashboard;
+  const makeReelPage = location.pathname.replace(/\/$/u, "") === "/make-reel";
 
-  useEffect(() => {
-    fetch(`${API_BASE}/api/health`)
-      .then((response) => {
-        if (!response.ok) throw new Error("API unavailable");
-        return response.json() as Promise<Health>;
-      })
-      .then(setHealth)
-      .catch(() => setHealth(null));
+  const refreshWorkspace = useCallback(async () => {
+    if (refreshRequest.current) return;
+    const controller = new AbortController();
+    refreshRequest.current = controller;
+    setRefreshing(true);
+    const timeout = window.setTimeout(() => controller.abort(), 8_000);
+    try {
+      const response = await fetch(`${API_BASE}/api/health`, {
+        cache: "no-store",
+        signal: controller.signal,
+      });
+      if (!response.ok) throw new Error("API unavailable");
+      const status = await response.json() as Health;
+      if (refreshRequest.current === controller) setHealth(status);
+    } catch {
+      if (refreshRequest.current === controller) setHealth(null);
+    } finally {
+      clearTimeout(timeout);
+      if (refreshRequest.current === controller) {
+        refreshRequest.current = null;
+        setRefreshing(false);
+      }
+    }
   }, []);
 
   useEffect(() => {
-    if (!health) return;
-    if (health.aiProviders.openai) setProvider("openai");
-    else if (health.aiProviders.gemini) setProvider("gemini");
-  }, [health]);
+    void refreshWorkspace();
+    const reconnect = () => void refreshWorkspace();
+    window.addEventListener("online", reconnect);
+    return () => {
+      window.removeEventListener("online", reconnect);
+      refreshRequest.current?.abort();
+      refreshRequest.current = null;
+    };
+  }, [refreshWorkspace]);
+
+  useEffect(() => () => {
+    if (studioAudio) URL.revokeObjectURL(studioAudio);
+  }, [studioAudio]);
+
+  useEffect(() => {
+    if (scriptDetails) scriptResultRef.current?.scrollIntoView({ block: "nearest" });
+  }, [scriptDetails]);
+
+  useEffect(() => {
+    const syncCalendar = (event: StorageEvent) => {
+      if (event.storageArea !== localStorage || (event.key !== STORAGE_KEY && event.key !== null)) return;
+      const stored = readCalendar();
+      if (stored) setCalendar(stored);
+    };
+    const clearSearch = () => { setQuery(""); setGlobalQuery(""); };
+    window.addEventListener("storage", syncCalendar);
+    window.addEventListener("pagehide", clearSearch);
+    window.addEventListener("pageshow", clearSearch);
+    return () => {
+      window.removeEventListener("storage", syncCalendar);
+      window.removeEventListener("pagehide", clearSearch);
+      window.removeEventListener("pageshow", clearSearch);
+    };
+  }, []);
+
+  useEffect(() => {
+    document.title = makeReelPage ? `Make Reel · ${profile}` : `${profile} · CreatorMitra`;
+    document.querySelector<HTMLLinkElement>('link[rel="manifest"]')?.setAttribute("href",
+      makeReelPage ? "/make-reel.webmanifest" : "/manifest.webmanifest");
+  }, [makeReelPage, profile]);
+
+  useEffect(() => {
+    const dialog = workflowRef.current;
+    if (workflowOpen && dialog && !dialog.open) dialog.showModal();
+  }, [workflowOpen]);
+
+  useEffect(() => {
+    if (activeTab === searchTab) workflowRef.current?.querySelector<HTMLInputElement>(".global-search-panel input")?.focus();
+  }, [activeTab]);
+
+  useEffect(() => {
+    const searchShortcut = (event: globalThis.KeyboardEvent) => {
+      if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "k" || event.isComposing) return;
+      event.preventDefault();
+      setQuery("");
+      setGlobalQuery("");
+      setMessage("");
+      setWorkspaceMenu(false);
+      setActiveTab(searchTab);
+    };
+    window.addEventListener("keydown", searchShortcut);
+    return () => window.removeEventListener("keydown", searchShortcut);
+  }, []);
 
   useEffect(() => {
     const captureInstallPrompt = (event: Event) => {
@@ -115,10 +256,6 @@ export default function App() {
     window.addEventListener("beforeinstallprompt", captureInstallPrompt);
     return () => window.removeEventListener("beforeinstallprompt", captureInstallPrompt);
   }, []);
-
-  useEffect(() => {
-    localStorage.setItem(STORAGE_KEY, JSON.stringify(calendar));
-  }, [calendar]);
 
   useEffect(() => {
     return () => {
@@ -164,72 +301,217 @@ export default function App() {
     () => calendar.filter((item) => item.profile === profile),
     [calendar, profile],
   );
+  const searchTerms = [query, typingMode === "phonetic" ? transliterateMarathi(query) : query]
+    .map((value) => value.trim().normalize("NFC").toLowerCase()).filter(Boolean);
+  const matchingCalendar = searchTerms.length
+    ? visibleCalendar.filter((item) => {
+      const searchable = [item.title, item.status, item.date];
+      if (typingMode === "phonetic") searchable.push(transliterateMarathi(item.title));
+      return searchable.some((value) => {
+        const normalized = value.normalize("NFC").toLowerCase();
+        return searchTerms.some((term) => normalized.includes(term));
+      });
+    })
+    : visibleCalendar;
+  const filteredCalendar = calendarStatus === "all" ? matchingCalendar : matchingCalendar.filter((item) => item.status === calendarStatus);
+  const openedDraft = visibleCalendar.find((item) => item.id === openedDraftId);
+
+  function updateCalendar(update: (items: CalendarItem[]) => CalendarItem[]): boolean {
+    const next = update(readCalendar() ?? calendar);
+    try {
+      localStorage.setItem(STORAGE_KEY, JSON.stringify(next));
+      setCalendar(next);
+      return true;
+    } catch {
+      setMessage("कॅलेंडर जतन करता आले नाही. Browser storage तपासा.");
+      return false;
+    }
+  }
+
+  function changeTab(nextTab: string) {
+    if (nextTab === dashboard) {
+      resetStudio();
+      workflowRef.current?.close();
+    }
+    if (nextTab !== activeTab) {
+      setQuery("");
+      setGlobalQuery("");
+      setMessage("");
+    }
+    setWorkspaceMenu(false);
+    if (nextTab === "कॅलेंडर") {
+      setCalendarStatus("all");
+      setOpenedDraftId("");
+    }
+    if (nextTab === researchTab) setResearchFilter("");
+    if (nextTab === reelTab) setReelSeed("");
+    setActiveTab(nextTab);
+  }
+
+  function typingProps(value: string, setValue: (value: string) => void) {
+    const phonetic = typingMode === "phonetic";
+    return {
+      value,
+      lang: typingMode === "english" ? "en" : "mr",
+      autoComplete: "off",
+      spellCheck: !phonetic,
+      onChange: (event: ChangeEvent<TextField>) => {
+        const field = event.currentTarget;
+        const incoming = field.value;
+        const cursor = field.selectionStart;
+        if (!phonetic || (event.nativeEvent as InputEvent).isComposing || cursor === null ||
+          !/[\s,!?;।]/u.test(incoming[cursor - 1] ?? "") || incoming.length <= value.length) {
+          setValue(incoming);
+          return;
+        }
+        const prefix = transliterateMarathi(incoming.slice(0, cursor), false);
+        const converted = prefix + incoming.slice(cursor);
+        setValue(converted);
+        if (converted !== incoming) requestAnimationFrame(() => {
+          if (field.value === converted && document.activeElement === field) {
+            field.setSelectionRange(prefix.length, prefix.length);
+          }
+        });
+      },
+      onBlur: (event: React.FocusEvent<TextField>) => {
+        if (phonetic) setValue(transliterateMarathi(event.currentTarget.value));
+      },
+      onKeyDown: (event: KeyboardEvent<TextField>) => {
+        if (!phonetic || event.key !== "Enter" || event.nativeEvent.isComposing) return;
+        const converted = transliterateMarathi(event.currentTarget.value);
+        if (converted !== value) {
+          event.preventDefault();
+          setValue(converted);
+        }
+      },
+    };
+  }
 
   function switchProfile(nextProfile: Profile) {
+    if (nextProfile === profile) return;
+    resetStudio();
+    setQuery("");
+    setGlobalQuery("");
+    setOpenedDraftId("");
+    setCalendarStatus("all");
+    setWorkspaceMenu(false);
+    setReelSeed("");
+    setIncomingLogo(undefined);
+    setIncomingFootage(undefined);
+    setCategories([nextProfile === "Satara Bloggers" ? "fort" : "food"]);
+    if (keepSubtitlesOnUpload) setSubtitles("");
+    setKeepSubtitlesOnUpload(false);
     setProfile(nextProfile);
     setThumbnailTemplate(nextProfile === "Satara Bloggers" ? "forest" : "saffron");
+    setReelTitle("");
+    setThumbnailTitle("");
+    setThumbnailSubtitle("");
+    setThumbnailPreviewUrl("");
+    setMessage("");
+  }
+
+  function clearStudioAudio() {
+    audioRequest.current?.abort();
+    audioRequest.current = null;
+    setCreatingAudio(false);
+    setStudioAudio("");
+  }
+
+  function resetStudio() {
+    generationRequest.current?.abort();
+    generationRequest.current = null;
+    clearStudioAudio();
+    setGenerating(false);
     setTopic("");
+    setStudioTitle("");
     setPlace("");
     setBusiness("");
     setPrice("");
     setCreatorNotes("");
-    setGenerated("");
-    setMessage("");
+    setScript("");
+    setScriptDetails(null);
+  }
+
+  async function createStudioAudio(narration: string, videoSeconds: number) {
+    clearStudioAudio();
+    const controller = new AbortController();
+    audioRequest.current = controller;
+    setCreatingAudio(true);
+    try {
+      const voiceLanguage = /[\u0900-\u097F]/u.test(narration) ? "mr" : "en";
+      const words = narration.trim().split(/\s+/u).length;
+      const speed = Math.min(185, Math.max(125, Math.ceil((words * 60) / videoSeconds)));
+      const clips = await generateReelVoice([{ id: "studio", caption: narration }], voiceLanguage, controller.signal, speed);
+      const wav = clips.get("studio");
+      if (wav && !controller.signal.aborted) setStudioAudio(URL.createObjectURL(wav));
+    } catch {
+      if (!controller.signal.aborted) setMessage("Offline आवाज तयार करता आला नाही. पुन्हा प्रयत्न करा.");
+    } finally {
+      if (audioRequest.current === controller) {
+        audioRequest.current = null;
+        setCreatingAudio(false);
+      }
+    }
   }
 
   async function generateContent(event: React.FormEvent) {
     event.preventDefault();
-    if (!topic.trim()) return;
+    if (!topic.trim() || generationRequest.current) return;
+    const controller = new AbortController();
+    generationRequest.current = controller;
+    clearStudioAudio();
     setGenerating(true);
     setMessage("");
+    const local = createVoiceOverScript({
+      topic, title: studioTitle, tone, language, hookStyle, seconds: reelDuration,
+      business, place, price, notes: creatorNotes,
+    });
+    const title = topic.trim();
+    const applyScript = (narration: string, concept: string, source: string) => {
+      if (controller.signal.aborted) return;
+      setScript(narration);
+      setScriptDetails({ title, concept, tone: local.tone });
+      setMessage(source);
+      if (autoAudio) void createStudioAudio(narration, reelDuration);
+    };
     try {
-      if (provider === "demo") {
-        setGenerated(
-          createDemoDraft({
-            topic,
-            profile,
-            tone,
-            format: contentFormat,
-            business,
-            place,
-            price,
-            notes: creatorNotes,
-            language,
-            hookStyle,
-            reelDuration,
-            hashtagCount,
-            videoTitle: reelTitle,
-          }),
-        );
-        setMessage("मोफत demo मजकूर या device वर तयार झाला; live AI साठी server API key जोडा.");
+      const useLive = navigator.onLine && provider !== "demo" &&
+        (provider !== "auto" || health?.aiProviders.openai || health?.aiProviders.gemini);
+      if (!useLive) {
+        applyScript(local.narration, local.concept, "Script या device वर तयार झाली.");
         return;
       }
       const response = await fetch(`${API_BASE}/api/generate`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
+        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(20_000)]),
         body: JSON.stringify({
           topic,
           platform: "Instagram",
-          tone,
+          tone: local.tone,
           profile,
-          contentFormat,
+          contentFormat: "Reel script",
+          voiceOverOnly: true,
           language,
           hookStyle,
           reelDuration,
-          hashtagCount,
-          videoTitle: reelTitle,
+          videoTitle: studioTitle,
           provider,
           facts: { place, business, price, notes: creatorNotes },
         }),
       });
-      const result = (await response.json()) as { content?: string; error?: string; mode?: string; provider?: Provider };
-      if (!response.ok) throw new Error(result.error ?? "Content तयार करता आले नाही.");
-      setGenerated(result.content ?? "");
-      setMessage(result.mode === "live" ? `${result.provider === "gemini" ? "Gemini" : "OpenAI"} ने content तयार केले. दुकान, किंमत आणि पत्ता प्रकाशित करण्यापूर्वी तपासा.` : "Demo मजकूर तयार केला — live AI साठी server API key जोडा.");
-    } catch (error) {
-      setMessage(error instanceof Error ? error.message : "Content तयार करता आले नाही.");
+      const result = (await response.json()) as { content?: string; mode?: string; provider?: Provider };
+      const narration = extractNarration(result.content ?? "");
+      if (!response.ok || result.mode !== "live" || !narration) throw new Error("Live voice-over unavailable");
+      const concept = result.content?.match(/^Concept\s*:\s*([^\n]+)/im)?.[1]?.trim() || local.concept;
+      applyScript(narration, concept, `${result.provider === "gemini" ? "Gemini" : "OpenAI"} ने script तयार केली.`);
+    } catch {
+      applyScript(local.narration, local.concept, "Live AI उपलब्ध नसल्यामुळे script या device वर तयार झाली.");
     } finally {
-      setGenerating(false);
+      if (generationRequest.current === controller) {
+        generationRequest.current = null;
+        setGenerating(false);
+      }
     }
   }
 
@@ -241,25 +523,27 @@ export default function App() {
   }
 
   function saveDraft() {
-    if (!generated) return;
-    setCalendar((items) => [
+    if (!script.trim() || !scriptDetails) return;
+    const saved = updateCalendar((items) => [
       {
         id: crypto.randomUUID(),
         profile,
-        title: topic.trim().slice(0, 80) || "नवीन content",
+        title: scriptDetails.title.slice(0, 80),
         date: localDateString(),
         status: "मसुदा",
+        content: `Voice-over script\n${script.trim()}\n\nConcept: ${scriptDetails.concept}`,
       },
       ...items,
     ]);
-    setMessage("मसुदा या browser मध्ये जतन झाला.");
+    if (saved) setMessage("मसुदा या browser मध्ये जतन झाला.");
   }
 
   async function uploadVideo(file: File) {
+    uploadedVideo.current = file;
     setUploading(true);
     setMessage("");
     setTranscript("");
-    setSubtitles("");
+    if (!keepSubtitlesOnUpload) setSubtitles("");
     setVideo(null);
     setVideoPreview(URL.createObjectURL(file));
     setVideoMeta(`${(file.size / (1024 * 1024)).toFixed(1)} MB · ${file.type || "video"} · ${new Date().toLocaleDateString("mr-IN")} · ${await inspectVideo(file)}`);
@@ -270,6 +554,7 @@ export default function App() {
       const result = (await response.json()) as VideoAsset & { error?: string };
       if (!response.ok) throw new Error(result.error ?? "Video upload अयशस्वी.");
       setVideo(result);
+      setKeepSubtitlesOnUpload(false);
       setMessage("Video upload झाला. Transcription साठी server वर OpenAI key आवश्यक आहे.");
     } catch (error) {
       setMessage(error instanceof Error ? error.message : "Video upload अयशस्वी.");
@@ -414,12 +699,9 @@ export default function App() {
   }
 
   function useGeneratedVoiceOver() {
-    const match = generated.match(/🎙️ Voice-over(?: script)?\s*:?\s*([\s\S]*?)(?=\n(?:📱|📝|📣|🏷️|🔎|🖼️|❓)|$)/);
-    if (!match?.[1]?.trim()) {
-      setMessage("AI Studio मध्ये तयार केलेल्या script मध्ये Voice-over मजकूर सापडला नाही.");
-      return;
-    }
-    setVoiceOverText(match[1].trim());
+    if (!script.trim()) return;
+    changeTab("Voice-over");
+    setVoiceOverText(script.trim());
     setMessage("AI script मधील Voice-over मजकूर record करण्यासाठी आणला.");
   }
 
@@ -465,8 +747,9 @@ export default function App() {
       canvas.height = 1350;
       const context = canvas.getContext("2d");
       if (!context) throw new Error("Thumbnail canvas सुरू करता आले नाही.");
-      await document.fonts.load("700 86px Hind");
-      drawThumbnail(context, source, profile, title, thumbnailSubtitle, thumbnailTemplate);
+      const family = thumbnailFont || creatorFont;
+      await Promise.all([prepareMarathiFont(family, 700), prepareMarathiFont("Noto Sans Devanagari", 700)]);
+      drawThumbnail(context, source, profile, title, thumbnailSubtitle, thumbnailTemplate, family);
       const imageBlob = await new Promise<Blob>((resolve, reject) => {
         canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error("PNG तयार करता आला नाही.")), "image/png");
       });
@@ -491,8 +774,7 @@ export default function App() {
   }
   function startDraftFromTranscript() {
     setTopic(transcript.slice(0, 3000));
-    setContentFormat("Reel script");
-    setActiveTab("AI स्टुडिओ");
+    changeTab("AI स्टुडिओ");
     setMessage("");
   }
 
@@ -505,158 +787,388 @@ export default function App() {
     URL.revokeObjectURL(url);
   }
 
-  const navItems = ["डॅशबोर्ड", "AI स्टुडिओ", "व्हिडिओ", "Thumbnail", "Voice-over", "कॅलेंडर", "Instagram सेटअप"];
-  const navIcons = ["⌂", "✳", "▷", "▧", "♫", "▦", "◎"];
+  function openReelBuilder(script: string) {
+    changeTab(reelTab);
+    setReelSeed(script.slice(0, 5000));
+  }
+
+  function openCalendar(status: Status | "all") {
+    changeTab("कॅलेंडर");
+    setCalendarStatus(status);
+  }
+
+  function openDraft(item: CalendarItem) {
+    switchProfile(item.profile);
+    changeTab("कॅलेंडर");
+    setOpenedDraftId(item.id);
+  }
+
+  const puneri = profile === profiles[1];
+  const workspaceLabel = puneri ? "पुणेरी खाऊगल्ली" : "सातारा ब्लॉगर्स";
+  const workspacePicker = (label: string) => (
+    <label className="profile-switch">
+      <span className="profile-avatar" aria-hidden="true">{puneri ? "पु" : "सा"}</span>
+      <span className="profile-control">
+        <span>{workspaceLabel}</span>
+        <select aria-label={label} value={profile} onChange={(event) => switchProfile(event.target.value as Profile)}>
+          {profiles.map((item) => <option key={item}>{item}</option>)}
+        </select>
+      </span>
+      <span className="chevron" aria-hidden="true">⌄</span>
+    </label>
+  );
+  const typingPicker = (label: string) => (
+    <label className="typing-picker">
+      <span>टायपिंग</span>
+      <select aria-label={label} value={typingMode} onChange={(event) => setTypingMode(event.target.value as TypingMode)}>
+        <option value="english">English</option>
+        <option value="marathi">मराठी कीबोर्ड</option>
+        <option value="phonetic">English → मराठी</option>
+      </select>
+    </label>
+  );
+  const typingHint = typingMode === "phonetic" ? "उदा. rajgad → राजगड. शब्द पूर्ण करण्यासाठी Space किंवा Enter दाबा."
+    : typingMode === "marathi" ? "तुमच्या device चा मराठी कीबोर्ड निवडा किंवा मराठी मजकूर paste करा." : "";
+  const calendarSearch = (location: string) => (
+    <div className="search-tools" role="search" aria-label={location}>
+      <label className="search-field">
+        <span>मसुदे शोधा</span>
+        <input type="search" placeholder="शीर्षक, स्थिती किंवा तारीख" {...typingProps(query, setQuery)} />
+      </label>
+      {typingPicker("शोधासाठी टायपिंग")}
+      {query && <button className="secondary-button clear-search" type="button" onClick={() => setQuery("")}>शोध साफ करा</button>}
+      {typingHint && <p className="typing-hint">{typingHint}</p>}
+    </div>
+  );
+  const matchesGlobal = (value: string) => matchingText(value, globalQuery) ||
+    (typingMode === "phonetic" && matchingText(value, transliterateMarathi(globalQuery)));
+  const globalModules = navItems.filter((name) => matchesGlobal(`${name} ${moduleKeywords[name] ?? ""}`));
+  const globalDrafts = globalQuery.trim()
+    ? calendar.filter((item) => matchesGlobal([item.title, item.profile, item.status, item.date, item.content ?? ""].join(" "))).slice(0, 20)
+    : [];
+  const globalGuides = globalQuery.trim()
+    ? (Object.keys(guides) as Category[]).filter((category) => matchesGlobal([
+      categoryNames[category], ...guides[category].keywords, ...guides[category].shots,
+    ].join(" "))) : [];
+  const renderCalendarRows = (items: CalendarItem[], full = false) => items.map((item) => (
+    <div className={`calendar-row${full ? " full-row" : ""}${item.id === openedDraftId ? " opened-draft" : ""}`} key={item.id}>
+      <div className="calendar-date">
+        <strong>{new Date(`${item.date}T00:00:00`).toLocaleDateString("mr-IN", { day: "2-digit" })}</strong>
+        <small>{new Date(`${item.date}T00:00:00`).toLocaleDateString("mr-IN", { month: "short" })}</small>
+      </div>
+      <div className="calendar-title"><button type="button" className="draft-link" onClick={() => openDraft(item)}><strong>{item.title}</strong></button><small>Instagram · {item.profile}</small></div>
+      <select className={`status-select status-${item.status}`} aria-label={`${item.title} स्थिती`} value={item.status}
+        onChange={(event) => {
+          const status = event.target.value as Status;
+          updateCalendar((entries) => entries.map((entry) => entry.id === item.id ? { ...entry, status } : entry));
+        }}>
+        {statusOptions.map((status) => <option key={status}>{status}</option>)}
+      </select>
+    </div>
+  ));
+
+  const editor = <>
+    <div className="typing-toolbar">{typingPicker("मजकुरासाठी टायपिंग")}{typingHint && <p className="typing-hint">{typingHint}</p>}</div>
+    <ReelBuilder key={profile} workspace={profile} seed={reelSeed} categories={categories} typingProps={typingProps}
+      advancedToken={advancedToken} setAdvancedToken={setAdvancedToken}
+      incomingLogo={incomingLogo} onLogoImported={() => setIncomingLogo(undefined)}
+      onOpenLogo={() => changeTab(logoTab)}
+      incomingFootage={incomingFootage} onImported={() => setIncomingFootage(undefined)}
+      onUseSubtitles={(srt) => { setSubtitles(srt); setKeepSubtitlesOnUpload(true); changeTab("व्हिडिओ"); }} />
+  </>;
+  if (makeReelPage && !workflowOpen) {
+    return <main className="make-reel-page" data-workspace={puneri ? "puneri" : "satara"} data-creator-type
+      style={{ "--creator-type": `"${creatorFont}"` } as CSSProperties}>
+      <header className="tool-panel tool-actions">
+        <div><p>CreatorMitra</p><h1>Make Reel</h1></div>
+        {workspacePicker("Make Reel workspace निवडा")}
+        {installPrompt && <button type="button" className="secondary-button" onClick={() => void installApp()}>Make Reel install करा</button>}
+        <a className="secondary-button" href="/">Creator Dashboard</a>
+      </header>
+      {editor}
+    </main>;
+  }
 
   return (
-    <div className="app-shell">
+    <div className="app-shell" data-workspace={puneri ? "puneri" : "satara"} data-creator-type style={{ "--creator-type": `"${creatorFont}"` } as CSSProperties}>
       <aside className="sidebar">
-        <a className="brand" href="#" onClick={() => setActiveTab("डॅशबोर्ड")}>
-          <span className="brand-mark">मि</span>
+        <a className="brand" href="#" onClick={(event) => { event.preventDefault(); changeTab(dashboard); }}>
+          <img className="brand-mark" src="/icons/icon.svg" alt="" width="44" height="44" />
           <span><strong>CreatorMitra</strong><small>तुमचा content साथी</small></span>
         </a>
         <div className="workspace-label">WORKSPACE</div>
-        <div className="profile-switch">
-          <span className="profile-avatar">{profile === profiles[0] ? "स" : "प"}</span>
-          <select aria-label="पेज निवडा" value={profile} onChange={(event) => switchProfile(event.target.value as Profile)}>
-            {profiles.map((item) => <option key={item}>{item}</option>)}
-          </select>
-          <span className="chevron">⌄</span>
+        <div className="workspace-menu">
+          <button type="button" className="workspace-trigger" aria-label="Workspace निवडा" aria-expanded={workspaceMenu}
+            aria-controls="workspace-options" onClick={() => setWorkspaceMenu((open) => !open)}>
+            <span className="profile-avatar" aria-hidden="true">{puneri ? "पु" : "सा"}</span>
+            <span><strong>{profile}</strong><small>{workspaceLabel}</small></span><span aria-hidden="true">⌄</span>
+          </button>
+          <div id="workspace-options" className="workspace-options" role="group" aria-label="उपलब्ध workspaces" hidden={!workspaceMenu}>
+            {profiles.map((item) => <button key={item} type="button" aria-pressed={item === profile}
+              onClick={() => { switchProfile(item); setWorkspaceMenu(false); }}>{item}</button>)}
+          </div>
         </div>
         <div className="workspace-label nav-label">MENU</div>
         <nav>
+          <a className="nav-item" href="/make-reel"><span className="nav-icon" aria-hidden="true">↗</span>Make Reel</a>
           {navItems.map((item, index) => (
             <button
               className={`nav-item ${activeTab === item ? "active" : ""}`}
               key={item}
-              onClick={() => setActiveTab(item)}
+              aria-current={activeTab === item ? "page" : undefined}
+              onClick={() => changeTab(item)}
             >
-              <span className="nav-icon">{navIcons[index]}</span>{item}
-              {item === "व्हिडिओ" && <span className="nav-tag">NEW</span>}
+              <span className="nav-icon" aria-hidden="true">{navIcons[index]}</span>{item}
             </button>
           ))}
         </nav>
         <div className="sidebar-bottom">
-          <div className="help-card"><span className="help-icon">?</span><div><strong>मदत हवी आहे?</strong><small>सेटअप मार्गदर्शक</small></div><span>↗</span></div>
-          <div className="user-card"><div className="user-avatar">अ</div><div><strong>Creator</strong><small>माझे workspace</small></div><span className="dots">···</span></div>
+          <label className="sidebar-font field-stack">CreatorMitra मजकूर font<select value={creatorFont} onChange={(event) => setCreatorFont(event.target.value)}>
+            {creatorFamilies.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select></label>
+          <button type="button" className="help-card" onClick={() => changeTab("Instagram सेटअप")}><span className="help-icon">?</span><span><strong>सेटअप मार्गदर्शक</strong><small>Instagram आणि AI connection</small></span><span>↗</span></button>
+          <div className="user-card"><div className="user-avatar">अ</div><div><strong>Creator</strong><small>{profile}</small></div></div>
         </div>
       </aside>
 
       <main className="main-area">
         <header className="topbar">
-          <div className="breadcrumbs">माझे workspace <span>/</span> <strong>{activeTab}</strong></div>
-          <div className="top-actions"><span className="today-label">{new Date().toLocaleDateString("mr-IN", { day: "numeric", month: "short", year: "numeric" })}</span>{installPrompt && <button className="install-button" onClick={installApp}>＋ App install</button>}<button className="icon-button" aria-label="सूचना">♧<i /></button><div className="top-avatar">अ</div></div>
+          <div className="breadcrumbs"><span>{profile}</span><strong>{activeTab}</strong></div>
+          <button type="button" className="global-search-trigger" onClick={() => changeTab(searchTab)} aria-keyshortcuts="Control+k Meta+k">
+            <span aria-hidden="true">⌕</span><span>सर्वत्र शोधा</span><kbd>Ctrl K</kbd>
+          </button>
+          <div className="top-actions">
+            {installPrompt && <button className="install-button" onClick={installApp}>＋ App install</button>}
+          </div>
         </header>
         <div className="page-content">
           <section className="welcome-row">
-            <div><div className="eyebrow"><span className="eyebrow-dot" /> CREATOR WORKSPACE</div><h1>नमस्कार, Creator! <span>✦</span></h1><p>आज तुमच्या पुढच्या प्रभावी content ची सुरुवात करूया.</p></div>
-            <button className="date-pill">◷ &nbsp;आज, {new Date().toLocaleDateString("mr-IN", { day: "numeric", month: "long" })}</button>
+            <div><h1>Creator Dashboard</h1><p>{profile} · लेखन, शूटिंग आणि Reel export</p></div>
+            <span className="date-pill">आज, {new Date().toLocaleDateString("mr-IN", { day: "numeric", month: "long" })}</span>
           </section>
 
           <section className="hero-card">
-            <div className="hero-orb orb-one" /><div className="hero-orb orb-two" /><div className="hero-content">
-              <span className="hero-kicker">SATARA BLOGGERS <span>×</span> PUNERI KHAUGALLI</span>
-              <h2>तुमची गोष्ट,<br /><em>तुमच्या भाषेत.</em></h2>
-              <p>व्हिडिओपासून मराठी script, caption आणि subtitles पर्यंत.<br />तुमच्या दोन्ही पेजसाठी स्वतंत्र creative workspace.</p>
-              <button className="hero-button" onClick={() => setActiveTab("AI स्टुडिओ")}>माझा content तयार करा <span>↗</span></button>
+            <div className="hero-content">
+              <span className="hero-kicker">{profile}</span>
+              <h2>कल्पनेपासून <em>Reel पर्यंत.</em></h2>
+              <p>विषय शोधा, तुमच्या भाषेत script लिहा आणि 9:16 Reel export करा.</p>
+              <div className="hero-actions">
+                <button className="hero-button" onClick={() => changeTab("AI स्टुडिओ")}>माझा content तयार करा <span aria-hidden="true">↗</span></button>
+                <button className="hero-button hero-secondary" onClick={() => changeTab(reelTab)}>Offline Reel Builder <span aria-hidden="true">↗</span></button>
+              </div>
             </div>
-            <div className="hero-stamp"><span>मराठी</span><strong>✺</strong><small>CREATOR<br />FIRST</small></div>
-            <div className="hero-decoration">महाराष्ट्र<br /><span>माझा अभिमान</span></div>
+            <ol className="hero-steps">
+              {[["विषय शोधा", researchTab], ["Script तयार करा", "AI स्टुडिओ"], ["Reel संपादित करा", reelTab]].map(([label, tab], index) =>
+                <li key={tab}><button type="button" onClick={() => changeTab(tab)}><span>{index + 1}</span>{label}<span aria-hidden="true">↗</span></button></li>)}
+            </ol>
           </section>
 
           <section className="section-heading">
-            <div><h2>तुमचा creator dashboard</h2><p>तुमच्या content चा आजवरचा प्रवास, एका नजरेत.</p></div>
-            <button className="text-button" onClick={() => setActiveTab("कॅलेंडर")}>संपूर्ण calendar <span>↗</span></button>
+            <div><h2>Content स्थिती</h2><p>तपशील उघडण्यासाठी card निवडा.</p></div>
+            <button className="text-button" onClick={() => openCalendar("all")}>संपूर्ण calendar <span>↗</span></button>
           </section>
           <section className="stats-grid">
-            <StatCard label="एकूण content" value={String(calendar.filter((item) => item.profile === profile).length).padStart(2, "0")} unit="पोस्ट्स" icon="▤" accent="lavender" note="या workspace मधील" />
-            <StatCard label="या आठवड्यात" value={String(visibleCalendar.filter((item) => item.status === "शेड्यूल").length).padStart(2, "0")} unit="नियोजित" icon="◷" accent="mint" note="पोस्ट्स schedule करा" />
-            <StatCard label="प्रकाशित content" value={String(visibleCalendar.filter((item) => item.status === "प्रकाशित").length).padStart(2, "0")} unit="पोस्ट्स" icon="↗" accent="peach" note="तुमचा प्रवास सुरू आहे" />
-            <StatCard label="AI सहाय्यक" value={health?.aiConfigured ? "Live" : "Demo"} unit="स्थिती" icon="✳" accent="yellow" note={health?.aiConfigured ? "API key जोडलेली आहे" : "API key दिल्यावर live"} />
+            <StatCard label="एकूण content" value={String(visibleCalendar.length).padStart(2, "0")} unit="पोस्ट्स" icon="▤" accent="lavender" note="संपूर्ण calendar" onClick={() => openCalendar("all")} />
+            <StatCard label="शेड्यूल केलेले" value={String(visibleCalendar.filter((item) => item.status === "शेड्यूल").length).padStart(2, "0")} unit="पोस्ट्स" icon="◷" accent="mint" note="शेड्यूल पहा" onClick={() => openCalendar("शेड्यूल")} />
+            <StatCard label="प्रकाशित content" value={String(visibleCalendar.filter((item) => item.status === "प्रकाशित").length).padStart(2, "0")} unit="पोस्ट्स" icon="↗" accent="peach" note="प्रकाशित पोस्ट्स पहा" onClick={() => openCalendar("प्रकाशित")} />
+            <StatCard label="AI सहाय्यक" value={health?.aiConfigured ? "Live" : "Offline"} unit="स्थिती" icon="✳" accent="yellow" note="AI Studio उघडा" onClick={() => changeTab("AI स्टुडिओ")} />
           </section>
 
           <section className="lower-grid">
             <div className="panel calendar-panel">
-              <div className="panel-heading"><div><span className="panel-icon calendar-icon">▦</span><div><h3>Content calendar</h3><p>{profile} · तुमचे अलीकडचे drafts</p></div></div><button className="more-button" aria-label="अधिक">···</button></div>
-              {visibleCalendar.length ? <div className="calendar-list">{visibleCalendar.slice(0, 4).map((item) => <div className="calendar-row" key={item.id}><div className="calendar-date"><strong>{new Date(`${item.date}T00:00:00`).toLocaleDateString("mr-IN", { day: "2-digit" })}</strong><small>{new Date(`${item.date}T00:00:00`).toLocaleDateString("mr-IN", { month: "short" })}</small></div><div className="calendar-title"><strong>{item.title}</strong><small>Instagram · {item.profile}</small></div><select className={`status-select status-${item.status}`} aria-label={`${item.title} स्थिती`} value={item.status} onChange={(event) => setCalendar((items) => items.map((entry) => entry.id === item.id ? { ...entry, status: event.target.value as Status } : entry))}>{statusOptions.map((status) => <option key={status}>{status}</option>)}</select></div>)}</div> : <div className="empty-calendar"><span>▤</span><strong>अजून content नाही</strong><small>AI स्टुडिओमधून पहिला मसुदा तयार करा.</small><button onClick={() => setActiveTab("AI स्टुडिओ")}>मसुदा तयार करा <span>↗</span></button></div>}
-              <button className="panel-footer" onClick={() => setActiveTab("कॅलेंडर")}>संपूर्ण calendar पहा <span>→</span></button>
+              <div className="panel-heading"><div><span className="panel-icon calendar-icon">▦</span><div><h3>Content calendar</h3><p>{profile} · तुमचे अलीकडचे drafts</p></div></div></div>
+              {calendarSearch("Dashboard मधील मसुदे")}
+              {matchingCalendar.length ? <div className="calendar-list">{renderCalendarRows(matchingCalendar.slice(0, 4))}</div>
+                : <div className="empty-calendar"><strong>{query.trim() ? "जुळणारे मसुदे सापडले नाहीत" : "अजून content नाही"}</strong>
+                  {!query.trim() && <button onClick={() => changeTab("AI स्टुडिओ")}>मसुदा तयार करा ↗</button>}
+                </div>}
+              {message && <p className="inline-message" role="status">{message}</p>}
+              <button className="panel-footer" onClick={() => changeTab("कॅलेंडर")}>संपूर्ण calendar पहा <span>→</span></button>
             </div>
             <div className="panel quick-panel">
-              <div className="panel-heading"><div><span className="panel-icon quick-icon">✳</span><div><h3>झटपट सुरुवात</h3><p>तुमचे creative काम सोपे करा</p></div></div></div>
-              <button className="quick-action" onClick={() => setActiveTab("AI स्टुडिओ")}><span className="quick-action-icon purple">✳</span><span><strong>AI content तयार करा</strong><small>Caption, script आणि hashtags</small></span><b>↗</b></button>
-              <button className="quick-action" onClick={() => setActiveTab("व्हिडिओ")}><span className="quick-action-icon orange">▷</span><span><strong>नवीन video जोडा</strong><small>Upload, transcript आणि subtitles</small></span><b>↗</b></button>
-              <button className="quick-action" onClick={() => setActiveTab("कॅलेंडर")}><span className="quick-action-icon green">▦</span><span><strong>पोस्ट schedule करा</strong><small>तुमचा content plan करा</small></span><b>↗</b></button>
+              <div className="panel-heading"><div><span className="panel-icon quick-icon">✳</span><div><h3>झटपट सुरुवात</h3><p>थेट संबंधित module उघडा</p></div></div></div>
+              <button className="quick-action" onClick={() => changeTab("AI स्टुडिओ")}><span className="quick-action-icon purple">✳</span><span><strong>AI content तयार करा</strong><small>Caption, script आणि hashtags</small></span><b>↗</b></button>
+              <button className="quick-action" onClick={() => changeTab(researchTab)}><span className="quick-action-icon green">⌕</span><span><strong>विषय आणि hooks शोधा</strong><small>शूटिंग मार्गदर्शक, संदर्भ आणि गाण्यांच्या कल्पना</small></span><b>↗</b></button>
+              <button className="quick-action" onClick={() => changeTab(reelTab)}><span className="quick-action-icon purple">◆</span><span><strong>Script पासून Reel तयार करा</strong><small>Timeline, audio, subtitles आणि 9:16 export</small></span><b>↗</b></button>
+              <button className="quick-action" onClick={() => changeTab(logoTab)}><span className="quick-action-icon orange">✿</span><span><strong>मराठी लोगो तयार करा</strong><small>Calligraphy, stickers आणि PNG</small></span><b>↗</b></button>
+              <button className="quick-action" onClick={() => changeTab("व्हिडिओ")}><span className="quick-action-icon orange">▷</span><span><strong>नवीन video जोडा</strong><small>Upload, transcript आणि subtitles</small></span><b>↗</b></button>
+              <button className="quick-action" onClick={() => changeTab("कॅलेंडर")}><span className="quick-action-icon green">▦</span><span><strong>पोस्ट schedule करा</strong><small>तुमचा content plan करा</small></span><b>↗</b></button>
             </div>
           </section>
-          <footer className="footer"><span>✳ &nbsp;CreatorMitra AI <span className="footer-muted">· महाराष्ट्राच्या creators साठी</span></span><span className={`api-status ${health ? "connected" : ""}`}><i />{health ? "API connected" : "API जोडलेली नाही"}</span></footer>
+          <footer className="footer"><span>✳ &nbsp;CreatorMitra AI <span className="footer-muted">· महाराष्ट्राच्या creators साठी</span></span><span role="status" className={`api-status ${health ? "connected" : ""}`}><i />{refreshing ? "API जोडत आहे…" : health ? "API connected" : "API जोडलेली नाही"}</span></footer>
         </div>
       </main>
 
-      {activeTab !== "डॅशबोर्ड" && (
-        <div className="workflow-overlay" role="dialog" aria-modal="true" aria-labelledby="workflow-title">
-          <section className="workflow-card">
-            <div className="workflow-head"><div><span className="eyebrow"><span className="eyebrow-dot" /> {profile.toUpperCase()}</span><h2 id="workflow-title">{activeTab}</h2></div><button className="close-button" onClick={() => { setActiveTab("डॅशबोर्ड"); setMessage(""); }} aria-label="बंद करा">×</button></div>
-            {activeTab === "AI स्टुडिओ" && <form className="studio-form" onSubmit={generateContent}>
-              <p className="profile-prompt">{profile === profiles[0] ? "किल्ले, सह्याद्री, ट्रेकिंग आणि साताऱ्याच्या गोष्टी." : "पुणेरी स्ट्रीट फूड, दुकानं, चव आणि food reviews."}</p>
-              <label>काय content तयार करायचे आहे?<textarea value={topic} onChange={(event) => setTopic(event.target.value)} placeholder={profile === profiles[0] ? "उदा. राजगडाची पावसाळी भटकंती..." : "उदा. पुण्यातील मिसळचा अनुभव..." } required /></label>
-              <label>AI Engine<select value={provider} onChange={(event) => setProvider(event.target.value as Provider)}><option value="demo">Demo — मोफत</option><option value="openai" disabled={!health?.aiProviders.openai}>OpenAI {health?.aiProviders.openai ? "· configured" : "· API key नाही"}</option><option value="gemini" disabled={!health?.aiProviders.gemini}>Gemini {health?.aiProviders.gemini ? "· configured" : "· API key नाही"}</option></select></label>
-              <div className="studio-fields">
-                <label>Content प्रकार<select value={contentFormat} onChange={(event) => setContentFormat(event.target.value as ContentFormat)}><option>Reel script</option><option>Caption</option><option>Story</option></select></label>
-                <label>Tone<select value={tone} onChange={(event) => setTone(event.target.value)}><option>मैत्रीपूर्ण</option><option>माहितीपूर्ण</option><option>मजेशीर</option><option>उत्साही</option></select></label>
-                <label>भाषा / Language<select value={language} onChange={(event) => setLanguage(event.target.value as ContentLanguage)}><option value="Marathi">मराठी</option><option value="English">English</option><option value="Bilingual">मराठी + English</option></select></label>
-                <label>Hook style<select value={hookStyle} onChange={(event) => setHookStyle(event.target.value)}><option value="Curiosity">Curiosity / उत्सुकता</option><option value="Question">Question / प्रश्न</option><option value="Challenge">Challenge / challenge</option><option value="Story">Story / गोष्ट</option></select></label>
-                <label>Reel duration<select value={reelDuration} onChange={(event) => setReelDuration(Number(event.target.value))}><option value={15}>15 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option><option value={60}>60 seconds</option></select></label>
-                <label>Hashtags<select value={hashtagCount} onChange={(event) => setHashtagCount(Number(event.target.value))}><option value={8}>8 hashtags</option><option value={12}>12 hashtags</option><option value={20}>20 hashtags</option></select></label>
+      {workflowOpen && (
+        <dialog ref={workflowRef} className={`workflow-card${[reelTab, researchTab, logoTab].includes(activeTab) ? " workflow-wide" : ""}`} aria-labelledby="workflow-title"
+          onCancel={(event) => { event.preventDefault(); changeTab(dashboard); }}
+          onKeyDown={(event) => {
+            if (event.key === "Escape" && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              changeTab(dashboard);
+            }
+          }}
+          onClick={(event) => { if (event.target === event.currentTarget) changeTab(dashboard); }}>
+          <div className="workflow-surface">
+            <header className="workflow-head">
+              <div className="workflow-title"><span className="eyebrow">{profile}</span><h2 id="workflow-title">{activeTab}</h2></div>
+              <button className="close-button" onClick={() => changeTab(dashboard)} aria-label="बंद करा">×</button>
+              <div className="workflow-controls">
+                {workspacePicker("Workflow workspace निवडा")}
+                <label className="module-picker"><span>Module</span>
+                  <select aria-label="Module बदला" value={activeTab} onChange={(event) => changeTab(event.target.value)}>
+                    {[...navItems, searchTab].map((item) => <option key={item}>{item}</option>)}
+                  </select>
+                </label>
+                <button type="button" className="workflow-search" onClick={() => changeTab(searchTab)} aria-label="सर्वत्र शोधा">⌕</button>
               </div>
+            </header>
+            <div className="workflow-body" key={activeTab}>
+            {activeTab === searchTab && <div className="tool-stack global-search-panel">
+              <div className="tool-panel search-tools" role="search" aria-label="सर्व workspace शोध">
+                <label className="search-field"><span>Module, मसुदा किंवा मार्गदर्शक</span>
+                  <input type="search" {...typingProps(globalQuery, setGlobalQuery)} placeholder="उदा. subtitles, राजगड, food" autoFocus />
+                </label>
+                {typingPicker("Global search टायपिंग")}
+              </div>
+              {!!globalModules.length && <section className="tool-panel"><h3>Modules</h3><div className="search-result-grid">
+                {globalModules.map((name) => <button key={name} className="search-result" type="button" onClick={() => changeTab(name)}>{name}<span aria-hidden="true">↗</span></button>)}
+              </div></section>}
+              {!!globalDrafts.length && <section className="tool-panel"><h3>जतन केलेले मसुदे</h3><div className="search-result-grid">
+                {globalDrafts.map((item) => <button key={item.id} className="search-result" type="button" onClick={() => openDraft(item)}><span>{item.title}<small>{item.profile}</small></span><span aria-hidden="true">↗</span></button>)}
+              </div></section>}
+              {!!globalGuides.length && <section className="tool-panel"><h3>शूटिंग मार्गदर्शक</h3><div className="search-result-grid">
+                {globalGuides.map((category) => <button key={category} className="search-result" type="button" onClick={() => {
+                  changeTab(researchTab); setResearchFilter(categoryNames[category]);
+                }}>{categoryNames[category]}<span aria-hidden="true">↗</span></button>)}
+              </div></section>}
+              {!globalModules.length && !globalDrafts.length && !globalGuides.length && <p role="status">जुळणारे निकाल सापडले नाहीत.</p>}
+            </div>}
+            {activeTab === researchTab && <>
+              <div className="typing-toolbar">{typingPicker("मजकुरासाठी टायपिंग")}{typingHint && <p className="typing-hint">{typingHint}</p>}</div>
+              <ResearchPanel initialSubject={topic} initialFilter={researchFilter} categories={categories} onCategories={setCategories} typingProps={typingProps}
+                onUse={(subject) => { setTopic(subject); changeTab("AI स्टुडिओ"); }} />
+            </>}
+            {activeTab === reelTab && <>
+              <div className="tool-actions"><a className="secondary-button" href="/make-reel">Make Reel स्वतंत्रपणे उघडा</a></div>
+              {editor}
+            </>}
+            {activeTab === logoTab && <>
+              <div className="typing-toolbar">{typingPicker("मजकुरासाठी टायपिंग")}{typingHint && <p className="typing-hint">{typingHint}</p>}</div>
+              <LogoStudio key={profile} workspace={profile} seed="" typingProps={typingProps} token={advancedToken}
+                onReel={(file) => { changeTab(reelTab); setIncomingLogo(file); }} />
+            </>}
+            {activeTab === "AI स्टुडिओ" && <form className="studio-form" onSubmit={generateContent}>
+              <div className="typing-toolbar">
+                <label className="typing-picker">
+                  <span>टायपिंगची भाषा / Input language</span>
+                  <select value={typingMode === "english" ? "english" : "marathi"} onChange={(event) => setTypingMode(event.target.value === "english" ? "english" : "phonetic")}>
+                    <option value="english">English</option>
+                    <option value="marathi">मराठी</option>
+                  </select>
+                </label>
+                {typingMode !== "english" && <label className="typing-picker">
+                  <span>मराठी कशी टाइप कराल?</span>
+                  <select aria-describedby="studio-typing-hint" value={typingMode} onChange={(event) => setTypingMode(event.target.value === "phonetic" ? "phonetic" : "marathi")}>
+                    <option value="phonetic">English अक्षरे → मराठी</option>
+                    <option value="marathi">मराठी कीबोर्ड</option>
+                  </select>
+                </label>}
+                {typingHint && <p id="studio-typing-hint" className="typing-hint">{typingHint}</p>}
+              </div>
+              <label>विषय<textarea {...typingProps(topic, setTopic)} maxLength={3000} placeholder={typingMode === "english"
+                ? (profile === profiles[0] ? "e.g. 30 temples in 30 days" : "e.g. Trying misal in Pune")
+                : (profile === profiles[0] ? "उदा. ३० दिवस, ३० मंदिरं" : "उदा. पुण्यातील मिसळचा अनुभव")} required /></label>
+              <label>Reel duration<select value={reelDuration} onChange={(event) => setReelDuration(Number(event.target.value))}><option value={15}>15 seconds</option><option value={30}>30 seconds</option><option value={45}>45 seconds</option><option value={60}>60 seconds</option></select></label>
+              <label className="inline-check"><input type="checkbox" checked={autoAudio} onChange={(event) => setAutoAudio(event.target.checked)} /> Script सोबत आवाजही तयार करा</label>
+              <details className="fact-details"><summary>Script पर्याय</summary>
+              <div className="studio-fields">
+                <label>AI Engine<select value={provider} onChange={(event) => setProvider(event.target.value as Provider)}><option value="auto">Auto</option><option value="demo">Offline · या device वर</option><option value="openai" disabled={!health?.aiProviders.openai}>OpenAI {health?.aiProviders.openai ? "" : "· API key आवश्यक"}</option><option value="gemini" disabled={!health?.aiProviders.gemini}>Gemini {health?.aiProviders.gemini ? "" : "· API key आवश्यक"}</option></select></label>
+                <label>Tone<select value={tone} onChange={(event) => setTone(event.target.value)}><option value="">Auto · विषयानुसार</option><option>मैत्रीपूर्ण</option><option>माहितीपूर्ण</option><option>मजेशीर</option><option>उत्साही</option></select></label>
+                <label>Script ची भाषा / Output language<select value={language} onChange={(event) => setLanguage(event.target.value as ContentLanguage)}><option value="Marathi">मराठी</option><option value="English">English</option><option value="Bilingual">मराठी + English</option></select></label>
+                <label>Hook style<select value={hookStyle} onChange={(event) => setHookStyle(event.target.value)}><option value="">Auto · विषयानुसार</option><option value="Curiosity">Curiosity / उत्सुकता</option><option value="Question">Question / प्रश्न</option><option value="Challenge">Challenge / आव्हान</option><option value="Story">Story / गोष्ट</option></select></label>
+                <label>Reel वर title<input {...typingProps(studioTitle, setStudioTitle)} maxLength={70} /></label>
+              </div>
+              </details>
               <details className="fact-details"><summary>खात्रीचे तपशील जोडा <span>नाव, ठिकाण, किंमत — ऐच्छिक</span></summary><div className="studio-fields">
-                <label>दुकान / ठिकाण<input value={business} onChange={(event) => setBusiness(event.target.value)} placeholder="माहिती नसेल तर रिकामे ठेवा" /></label>
-                <label>परिसर / पत्ता<input value={place} onChange={(event) => setPlace(event.target.value)} placeholder="फक्त खात्री असल्यास लिहा" /></label>
-                <label>किंमत<input value={price} onChange={(event) => setPrice(event.target.value)} placeholder="उदा. ₹80 / माहीत नाही" /></label>
-                <label>माझ्या video मधील खास तपशील<input value={creatorNotes} onChange={(event) => setCreatorNotes(event.target.value)} placeholder="तुम्ही स्वतः पाहिलेले / ऐकलेले" /></label>
+                <label>दुकान / ठिकाण<input {...typingProps(business, setBusiness)} maxLength={500} /></label>
+                <label>परिसर / पत्ता<input {...typingProps(place, setPlace)} maxLength={500} /></label>
+                <label>किंमत<input {...typingProps(price, setPrice)} maxLength={500} placeholder="उदा. ₹80" /></label>
+                <label>माझ्या video मधील खास तपशील<input {...typingProps(creatorNotes, setCreatorNotes)} maxLength={500} /></label>
               </div></details>
-              <label>Reel वर title<input value={reelTitle} onChange={(event) => setReelTitle(event.target.value)} maxLength={70} placeholder="उदा. साताऱ्याची भन्नाट मिसळ!" /></label>
-              <div className="prompt-preview"><strong>Detailed prompt मध्ये</strong><span>3 hook पर्याय · scene-by-scene timing · voice-over script · CTA · {hashtagCount} hashtags · keywords · thumbnail title</span></div>
-              <p className="truth-note">AI ला न दिलेली किंमत, पत्ता किंवा दुकानाची माहिती बनवण्यास सांगितलेले नाही. Publish करण्यापूर्वी तपशील तपासा. Live AI वापरासाठी provider API charges लागू शकतात.</p>
-              <button className="primary-button" disabled={generating}>{generating ? "तयार होत आहे..." : "✳  मराठी content तयार करा"}</button>{message && <p className="inline-message">{message}</p>}{generated && <div className="generated-result"><div className="result-label">तुमचा मसुदा <span>{health?.aiConfigured ? "LIVE AI" : "DEMO"}</span></div><pre>{generated}</pre><button className="secondary-button" type="button" onClick={saveDraft}>Calendar मध्ये मसुदा जतन करा</button></div>}
+              <div className="tool-actions">
+                <button className="primary-button" disabled={generating}>{generating ? "तयार होत आहे…" : "Voice-over script तयार करा"}</button>
+                <button className="secondary-button" type="button" onClick={() => changeTab(researchTab)}>विषयाचे संदर्भ शोधा</button>
+              </div>
+              {message && <p className="inline-message" role="status">{message}</p>}
+              {scriptDetails && (
+                <div ref={scriptResultRef} className="generated-result">
+                  <div className="result-label">Reel concept <span>{scriptDetails.tone}</span></div>
+                  <p>{scriptDetails.concept}</p>
+                  <label>Voice-over script<textarea {...typingProps(script, (value) => { clearStudioAudio(); setScript(value); })} maxLength={5000} rows={6} disabled={generating} /></label>
+                  <div className="tool-actions">
+                    <button className="secondary-button" type="button" disabled={!script.trim() || creatingAudio || generating} onClick={() => void createStudioAudio(script, reelDuration)}>{creatingAudio ? "आवाज तयार होत आहे…" : "Offline आवाज तयार करा"}</button>
+                    <button className="secondary-button" type="button" disabled={!script.trim() || generating} onClick={saveDraft}>Calendar मध्ये मसुदा जतन करा</button>
+                    <button className="secondary-button" type="button" disabled={!script.trim() || generating} onClick={() => openReelBuilder(script.trim())}>Reel Builder मध्ये script पाठवा</button>
+                    <button className="secondary-button" type="button" disabled={!script.trim() || generating} onClick={useGeneratedVoiceOver}>स्वतःचा आवाज रेकॉर्ड करा</button>
+                  </div>
+                  {studioAudio && <div className="tool-actions"><audio className="audio-preview" src={studioAudio} controls /><a className="secondary-button" href={studioAudio} download="creatormitra-voice-over.wav">WAV डाउनलोड करा</a></div>}
+                </div>
+              )}
             </form>}
             {activeTab === "व्हिडिओ" && <div className="video-workflow">
+              <button type="button" className="secondary-button" onClick={() => changeTab(reelTab)}>Timeline Video Editor उघडा</button>
+              <div className="typing-toolbar">{typingPicker("मजकुरासाठी टायपिंग")}{typingHint && <p className="typing-hint">{typingHint}</p>}</div>
               <p>Video upload → transcript → FFmpeg वापरून 9:16 MP4 title/subtitle render. Original video बदलत नाही.</p>
-              <div className="analysis-limit"><strong>Render मर्यादा</strong>Server वर FFmpeg + FFprobe configure असणे आवश्यक आहे. एका video ची मर्यादा {health?.maxRenderDurationSeconds ?? 90} seconds आणि {health?.maxUploadMb ?? 100} MB आहे. Scene detection, beat sync, noise cleanup, text-to-speech आणि voice cloning या version मध्ये नाहीत.</div>
+              <div className="analysis-limit"><strong>Render मर्यादा</strong>Server वर FFmpeg + FFprobe configure असणे आवश्यक आहे. एका video ची मर्यादा {health?.maxRenderDurationSeconds ?? 90} seconds आणि {health?.maxUploadMb ?? 100} MB आहे. Noise reduction, voice filters आणि voice cloning साठी Reel Builder उघडा.</div>
               <input className="file-input" ref={videoRef} type="file" accept="video/*" onChange={(event) => event.target.files?.[0] && uploadVideo(event.target.files[0])} />
               <button className="upload-zone" onClick={() => videoRef.current?.click()} disabled={uploading || rendering}>
                 <span>⇧</span><strong>{uploading ? "काम सुरू आहे..." : video ? video.name : "Video निवडा किंवा upload करा"}</strong>
                 <small>Upload जास्तीत जास्त {health?.maxUploadMb ?? 100} MB · Transcription जास्तीत जास्त 25 MB</small>
               </button>
-              {video && <label className="subtitle-editor">पहिल्या 4 seconds साठी Reel title<input value={reelTitle} onChange={(event) => setReelTitle(event.target.value)} maxLength={70} placeholder="उदा. साताऱ्याची भन्नाट मिसळ!" /></label>}
+              {video && <label className="subtitle-editor">पहिल्या 4 seconds साठी Reel title<input {...typingProps(reelTitle, setReelTitle)} maxLength={70} placeholder="उदा. साताऱ्याची भन्नाट मिसळ!" /></label>}
               {videoPreview && <video className="video-preview" src={videoPreview} controls preload="metadata" />}
               {videoMeta && <div className="video-meta"><strong>Video माहिती</strong><span>{videoMeta}</span></div>}
               {video && <div className="video-actions">
                 <button className="primary-button" onClick={transcribeVideo} disabled={uploading || rendering}>Transcript आणि SRT subtitles तयार करा</button>
                 <button className="secondary-button" onClick={renderVideo} disabled={uploading || rendering || recordingVoice || savingVoice}>{rendering ? "FFmpeg MP4 render सुरू आहे..." : "9:16 MP4 render करा"}</button>
               </div>}
-              {video && <label className="subtitle-editor">SRT subtitles · render मध्ये burn-in<textarea value={subtitles} onChange={(event) => setSubtitles(event.target.value)} maxLength={50000} rows={7} placeholder={"Subtitle workflow वापरून SRT तयार करा किंवा वैध SRT इथे paste करा.\n\n00:00:00,000 --> 00:00:03,000\nतुमचा मराठी subtitle"} /></label>}
+              {videoPreview && <button type="button" className="secondary-button" disabled={uploading} onClick={() => {
+                const file = uploadedVideo.current;
+                if (!file) return;
+                void loadThumbnailVideoFrame(videoPreview).then((source) => {
+                  const seconds = Number.isFinite(source.duration) ? Math.min(90, source.duration) : 0;
+                  if (seconds < 1) { setMessage("Timeline साठी किमान एक सेकंदाचा video हवा."); return; }
+                  changeTab(reelTab); setIncomingFootage({ file, seconds, subtitles });
+                }).catch(() => setMessage("Timeline साठी video वाचता आला नाही."));
+              }}>Video आणि subtitles Timeline Editor मध्ये उघडा</button>}
+              {(video || subtitles) && <label className="subtitle-editor">SRT subtitles · render मध्ये burn-in<textarea {...typingProps(subtitles, setSubtitles)} maxLength={50000} rows={7} placeholder={"Subtitle workflow वापरून SRT तयार करा किंवा वैध SRT इथे paste करा.\n\n00:00:00,000 --> 00:00:03,000\nतुमचा मराठी subtitle"} /></label>}
               {transcript && <div className="generated-result"><div className="result-label">Transcript</div><pre>{transcript}</pre><div className="subtitle-actions"><button className="secondary-button" onClick={downloadSubtitles}>SRT subtitles download करा</button><button className="secondary-button" onClick={startDraftFromTranscript}>Transcript वरून script तयार करा</button></div></div>}
               {editedVideoUrl && <div className="generated-result"><div className="result-label">Edited Reel preview <span>9:16 · MP4</span></div><video className="video-preview" src={editedVideoUrl} controls /><button className="secondary-button" onClick={downloadEditedVideo}>Edited MP4 download करा</button></div>}
               {message && <p className="inline-message">{message}</p>}
             </div>}
             {activeTab === "Thumbnail" && <div className="creator-tool">
+              <div className="typing-toolbar">{typingPicker("मजकुरासाठी टायपिंग")}{typingHint && <p className="typing-hint">{typingHint}</p>}</div>
               <p>व्हिडिओमधील frame किंवा स्वतःची image वापरून मराठी title असलेले Instagram cover PNG बनवा.</p>
               <input className="file-input" ref={thumbnailImageRef} type="file" accept="image/*" onChange={(event) => selectThumbnailImage(event.target.files?.[0])} />
               <div className="studio-fields">
                 <button className="secondary-button" type="button" onClick={() => thumbnailImageRef.current?.click()}>Background image निवडा</button>
                 <span className="analysis-limit">{videoPreview ? "अपलोड केलेल्या video मधील frame देखील वापरता येईल." : "Video pane मधून video upload करा किंवा image निवडा."}</span>
               </div>
-              <label className="subtitle-editor">Thumbnail title<input value={thumbnailTitle} onChange={(event) => setThumbnailTitle(event.target.value)} maxLength={60} placeholder={reelTitle || "उदा. सह्याद्रीचा हा नजारा पाहिलाय?"} /></label>
-              <label className="subtitle-editor">लहान ओळ · ऐच्छिक<input value={thumbnailSubtitle} onChange={(event) => setThumbnailSubtitle(event.target.value)} maxLength={50} placeholder={profile === "Satara Bloggers" ? "साताऱ्यातील खास जागा" : "पुण्याची चवदार गल्ली"} /></label>
+              <label className="subtitle-editor">Thumbnail title<input {...typingProps(thumbnailTitle, setThumbnailTitle)} maxLength={60} placeholder={reelTitle || "उदा. सह्याद्रीचा हा नजारा पाहिलाय?"} /></label>
+              <label className="subtitle-editor">लहान ओळ · ऐच्छिक<input {...typingProps(thumbnailSubtitle, setThumbnailSubtitle)} maxLength={50} placeholder={profile === "Satara Bloggers" ? "साताऱ्यातील खास जागा" : "पुण्याची चवदार गल्ली"} /></label>
+              <label className="subtitle-editor">Thumbnail font<select value={thumbnailFont} onChange={(event) => setThumbnailFont(event.target.value)}>
+                <option value="">CreatorMitra font</option>{creatorFamilies.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              </select></label>
               <label className="subtitle-editor">रंगसंगती<select value={thumbnailTemplate} onChange={(event) => setThumbnailTemplate(event.target.value as ThumbnailTemplate)}><option value="forest">सह्याद्री हिरवा</option><option value="saffron">पुणेरी केशरी</option><option value="royal">रॉयल जांभळा</option></select></label>
               <button className="primary-button" onClick={createThumbnail} disabled={creatingThumbnail}>{creatingThumbnail ? "Thumbnail बनवत आहे..." : "मराठी Thumbnail तयार करा · PNG"}</button>
               {thumbnailPreviewUrl && <div className="generated-result"><div className="result-label">Thumbnail preview <span>1080 × 1350 · PNG</span></div><img className="thumbnail-preview" src={thumbnailPreviewUrl} alt={`${thumbnailTitle || reelTitle || profile} thumbnail`} /><button className="secondary-button" onClick={downloadThumbnail}>PNG डाउनलोड करा</button></div>}
               {message && <p className="inline-message">{message}</p>}
             </div>}
             {activeTab === "Voice-over" && <div className="creator-tool">
+              <div className="typing-toolbar">{typingPicker("मजकुरासाठी टायपिंग")}{typingHint && <p className="typing-hint">{typingHint}</p>}</div>
               <p>Voice-over मजकूर वाचा किंवा आधीची recording upload करा (कमाल 25 MB); तयार झालेला audio MP4 render मध्ये जोडला जाईल.</p>
-              {generated && <button className="secondary-button" onClick={useGeneratedVoiceOver}>AI script मधील Voice-over text आणा</button>}
-              <label className="subtitle-editor">तुमचा narration text<textarea value={voiceOverText} onChange={(event) => setVoiceOverText(event.target.value)} maxLength={5000} rows={6} placeholder="AI script मधील voice-over इथे paste करा आणि record करताना वाचा." /></label>
+              <label className="subtitle-editor">तुमचा narration text<textarea {...typingProps(voiceOverText, setVoiceOverText)} maxLength={5000} rows={6} placeholder="AI script मधील voice-over इथे paste करा आणि record करताना वाचा." /></label>
               <div className="video-actions">
                 {recordingVoice
                   ? <button className="secondary-button" onClick={stopVoiceRecording}>■ Recording थांबवा</button>
@@ -668,20 +1180,69 @@ export default function App() {
               {voiceOver && <div className="generated-result"><div className="result-label">तयार Voice-over <span>{(voiceOver.size / 1024 / 1024).toFixed(1)} MB</span></div><audio className="audio-preview" src={voiceOverPreviewUrl} controls /><label className="subtitle-editor">मूळ video audio<select value={voiceOverMode} onChange={(event) => setVoiceOverMode(event.target.value as "mix" | "replace")}><option value="mix">Mix करा · original audio कमी आवाजात</option><option value="replace">Replace करा · narration only</option></select></label><button className="voice-delete" onClick={clearVoiceOver}>Voice-over काढा</button></div>}
               <div className="analysis-limit"><strong>Voice cloning नाही</strong>ही recording फक्त तुमचा आधीच बोललेला narration track आहे; script चे automatic text-to-speech किंवा voice profile/cloning नाही. Voice file backend upload directory मध्ये राहते; cloud deployment आधी retention policy लावा.</div>
               {!video && <p className="truth-note">Audio जोडून MP4 export करण्यासाठी आधी व्हिडिओ pane मधून मूळ video upload करा.</p>}
-              {video && <button className="primary-button" onClick={() => { setActiveTab("व्हिडिओ"); setMessage("Voice-over जोडलेला आहे; MP4 render करा."); }}>Video render workflow उघडा</button>}
+              {video && <button className="primary-button" onClick={() => { changeTab("व्हिडिओ"); setMessage("Voice-over जोडलेला आहे; MP4 render करा."); }}>Video render workflow उघडा</button>}
               {message && <p className="inline-message">{message}</p>}
             </div>}
-            {activeTab === "कॅलेंडर" && <div className="calendar-workflow"><div className="calendar-workflow-head"><p>या browser मध्ये जतन केलेले {profile} चे content.</p><span>{visibleCalendar.length} items</span></div>{visibleCalendar.length ? visibleCalendar.map((item) => <div className="calendar-row full-row" key={item.id}><div className="calendar-date"><strong>{new Date(`${item.date}T00:00:00`).toLocaleDateString("mr-IN", { day: "2-digit" })}</strong><small>{new Date(`${item.date}T00:00:00`).toLocaleDateString("mr-IN", { month: "short" })}</small></div><div className="calendar-title"><strong>{item.title}</strong><small>Instagram · {item.profile}</small></div><select className={`status-select status-${item.status}`} value={item.status} aria-label={`${item.title} स्थिती`} onChange={(event) => setCalendar((items) => items.map((entry) => entry.id === item.id ? { ...entry, status: event.target.value as Status } : entry))}>{statusOptions.map((status) => <option key={status}>{status}</option>)}</select></div>) : <div className="empty-calendar"><span>▦</span><strong>तुमचा calendar रिकामा आहे</strong><small>AI स्टुडिओमधून मसुदे तयार करून येथे जतन करा.</small></div>}</div>}
-            {activeTab === "Instagram सेटअप" && <div className="integration-workflow"><div className="integration-logo">◎</div><h3>Instagram · Meta API</h3><p>Meta API configuration indicator: <strong>{health?.metaConfigured ? "Configured" : "आवश्यक"}</strong></p><p>प्रत्यक्ष publishing आणि analytics या starter मध्ये बंद आहेत. Professional account, Meta app review, scopes, access tokens आणि account permissions मिळाल्यावर integration पूर्ण करावी.</p><div className="integration-check"><span>○</span> App ID आणि OAuth redirect URI server environment मध्ये द्या</div><div className="integration-check"><span>○</span> योग्य permissions सह सुरक्षित OAuth flow जोडा</div><div className="integration-check"><span>○</span> Publishing आणि insights endpoints तपासून सक्षम करा</div><a href="https://developers.facebook.com/docs/instagram-platform/" target="_blank" rel="noreferrer">Meta Instagram API documentation ↗</a></div>}
-          </section>
-        </div>
+            {activeTab === "कॅलेंडर" && <div className="calendar-workflow">
+              {calendarSearch("कॅलेंडरमधील मसुदे")}
+              <div className="calendar-workflow-head">
+                <label className="field-stack">स्थितीनुसार पहा
+                  <select value={calendarStatus} onChange={(event) => { setCalendarStatus(event.target.value as Status | "all"); setOpenedDraftId(""); }}>
+                    <option value="all">सर्व स्थिती</option>{statusOptions.map((status) => <option key={status}>{status}</option>)}
+                  </select>
+                </label>
+                <span role="status">{filteredCalendar.length} मसुदे</span>
+              </div>
+              {openedDraft && <article className="tool-panel tool-stack draft-detail">
+                <h3>{openedDraft.title}</h3>
+                <label className="field-stack">प्रकाशनासाठी नियोजित तारीख
+                  <input type="date" value={openedDraft.date} onChange={(event) => {
+                    const date = event.target.value;
+                    if (date) updateCalendar((items) => items.map((item) => item.id === openedDraft.id ? { ...item, date } : item));
+                  }} />
+                </label>
+                {openedDraft.content && <>
+                  <pre className="preserve-lines">{openedDraft.content}</pre>
+                  <button type="button" className="secondary-button" onClick={() => openReelBuilder(extractNarration(openedDraft.content ?? "") || openedDraft.title)}>हा मसुदा Reel Builder मध्ये उघडा</button>
+                </>}
+              </article>}
+              {filteredCalendar.length ? renderCalendarRows(filteredCalendar, true)
+                : <div className="empty-calendar"><strong>{query.trim() || calendarStatus !== "all" ? "जुळणारे मसुदे सापडले नाहीत" : "तुमचा calendar रिकामा आहे"}</strong>
+                  {!query.trim() && <small>AI स्टुडिओमधून मसुदे तयार करून येथे जतन करा.</small>}
+                </div>}
+              {message && <p className="inline-message" role="status">{message}</p>}
+            </div>}
+            {activeTab === "Instagram सेटअप" && <div className="tool-stack">
+              <section className="tool-panel tool-stack">
+                <h3>Services स्थिती</h3>
+                <div className="editor-grid">
+                  <div><strong>CreatorMitra API</strong><p>{health ? "जोडलेली" : "Offline"}</p></div>
+                  <div><strong>OpenAI</strong><p>{health?.aiProviders.openai ? "Configured" : "API key आवश्यक"}</p></div>
+                  <div><strong>Gemini</strong><p>{health?.aiProviders.gemini ? "Configured" : "API key आवश्यक"}</p></div>
+                  <div><strong>Meta app settings</strong><p>{health?.metaConfigured ? "App ID आणि redirect सेट आहेत" : "App ID आणि redirect आवश्यक"}</p></div>
+                </div>
+                <button type="button" className="secondary-button" onClick={() => void refreshWorkspace()} disabled={refreshing}>जोडणी तपासा</button>
+              </section>
+              <section className="tool-panel">
+                <h3>Instagram संदर्भ</h3>
+                <div className="source-links"><a href={metaBestPractices} target="_blank" rel="noreferrer">Instagram Best Practices ↗</a><a href="https://developers.facebook.com/docs/instagram-platform/" target="_blank" rel="noreferrer">Meta API documentation ↗</a></div>
+              </section>
+            </div>}
+            </div>
+          </div>
+        </dialog>
       )}
     </div>
   );
 }
 
-function StatCard({ label, value, unit, icon, accent, note }: { label: string; value: string; unit: string; icon: string; accent: string; note: string }) {
-  return <article className="stat-card"><div className="stat-top"><span>{label}</span><span className={`stat-icon ${accent}`}>{icon}</span></div><div className="stat-value">{value}<small>{unit}</small></div><div className="stat-note"><i />{note}</div></article>;
+function StatCard({ label, value, unit, icon, accent, note, onClick }: { label: string; value: string; unit: string; icon: string; accent: string; note: string; onClick: () => void }) {
+  return <button type="button" className="stat-card" onClick={onClick}><span className="stat-top"><span>{label}</span><span className={`stat-icon ${accent}`} aria-hidden="true">{icon}</span></span><span className="stat-value">{value}<small>{unit}</small></span><span className="stat-note">{note}<span aria-hidden="true">↗</span></span></button>;
+}
+
+function extractNarration(value: string) {
+  const text = value.replace(/\r\n/g, "\n");
+  return text.match(/(?:^|\n)[ \t]*(?:🎙️\s*|#+\s*)?\*{0,2}(?:Voice[- ]over(?: script)?|आवाजासाठी मजकूर)\*{0,2}:?[\s*]*([\s\S]*?)(?=\n(?:\n|📱|📝|📣|🏷️|🔎|🖼️|❓|#)|$)/i)?.[1]?.trim().replace(/^[“"]|[”"]$/g, "") ?? "";
 }
 
 function inspectVideo(file: File): Promise<string> {
@@ -745,6 +1306,7 @@ function drawThumbnail(
   title: string,
   subtitle: string,
   template: ThumbnailTemplate,
+  family: string,
 ): void {
   const width = context.canvas.width;
   const height = context.canvas.height;
@@ -783,12 +1345,12 @@ function drawThumbnail(
   context.roundRect(56, 58, 380, 78, 36);
   context.fill();
   context.fillStyle = palette.accent;
-  context.font = "700 34px Hind, sans-serif";
+  context.font = '700 34px "Noto Sans Devanagari", sans-serif';
   context.textBaseline = "middle";
   context.textAlign = "left";
   context.fillText(profile === "Satara Bloggers" ? "सातारा ब्लॉगर्स" : "पुणेरी खाऊगल्ली", 84, 97);
 
-  context.font = "700 84px Hind, sans-serif";
+  context.font = `700 84px "${family}", "Noto Sans Devanagari", sans-serif`;
   const titleLines = wrapThumbnailTitle(context, title, 920);
   const titleTop = height - 340 - (subtitle.trim() ? 72 : 0) - titleLines.length * 110;
   context.fillStyle = palette.panel;
@@ -800,17 +1362,17 @@ function drawThumbnail(
   context.fillStyle = palette.accent;
   context.fillRect(76, titleTop - 5, 10, titleLines.length * 100 + 38);
   context.fillStyle = "#fffaf0";
-  context.font = "700 84px Hind, sans-serif";
+  context.font = `700 84px "${family}", "Noto Sans Devanagari", sans-serif`;
   context.textAlign = "left";
   context.textBaseline = "top";
   titleLines.forEach((line, index) => context.fillText(line, 112, titleTop + index * 100, 860));
   if (subtitle.trim()) {
     context.fillStyle = palette.accent;
-    context.font = "600 38px Hind, sans-serif";
+    context.font = `600 38px "${family}", "Noto Sans Devanagari", sans-serif`;
     context.fillText(subtitle.trim(), 112, titleTop + titleLines.length * 100 + 14, 860);
   }
   context.fillStyle = "#ffffffd9";
-  context.font = "500 26px 'DM Sans', sans-serif";
+  context.font = "500 26px system-ui, sans-serif";
   context.textAlign = "right";
   context.fillText("MARATHI CREATOR STUDIO", width - 60, height - 66);
 }
@@ -841,56 +1403,4 @@ function localDateString(): string {
 
 function safeFileName(value: string): string {
   return value.normalize("NFKD").replace(/[^\w-]+/g, "-").replace(/^-|-$/g, "").slice(0, 60) || "creator-reel";
-}
-
-function createDemoDraft({
-  topic,
-  profile,
-  tone,
-  format,
-  business,
-  place,
-  price,
-  notes,
-  language,
-  hookStyle,
-  reelDuration,
-  hashtagCount,
-  videoTitle,
-}: {
-  topic: string;
-  profile: Profile;
-  tone: string;
-  format: ContentFormat;
-  business: string;
-  place: string;
-  price: string;
-  notes: string;
-  language: ContentLanguage;
-  hookStyle: string;
-  reelDuration: number;
-  hashtagCount: number;
-  videoTitle: string;
-}): string {
-  const Marathi = language !== "English";
-  const English = language !== "Marathi";
-  const MarathiTags = profile === "Satara Bloggers"
-    ? ["#साताराब्लॉगर्स", "#सह्याद्री", "#भटकंती", "#महाराष्ट्र", "#ट्रेकिंग", "#किल्ले", "#सातारा", "#किल्लेभ्रमंती", "#महाराष्ट्रपर्यटन"]
-    : ["#पुणेरीखाऊगल्ली", "#पुणेरीफूड", "#फूडरील", "#महाराष्ट्र", "#स्ट्रीटफूड", "#फूडब्लॉगर", "#पुणेखाद्यसंस्कृती", "#मिसळ", "#खाद्यप्रेमी"];
-  const EnglishTags = profile === "Satara Bloggers"
-    ? ["#SataraBloggers", "#Sahyadri", "#MaharashtraTourism", "#TravelReels", "#FortTrek", "#ExploreMaharashtra", "#SataraTourism", "#TravelMaharashtra", "#FortLovers"]
-    : ["#PuneriKhaugalli", "#PuneFood", "#PuneFoodies", "#StreetFoodIndia", "#FoodReels", "#FoodReview", "#PuneEats", "#MisalPav", "#FoodiesOfPune"];
-  const allTags = [...MarathiTags, ...EnglishTags, "#InstagramReels", "#ExploreIndia"].slice(0, hashtagCount);
-  const suppliedDetails = [
-    business.trim() ? `दुकान / ठिकाण: ${business.trim()}` : "",
-    place.trim() ? `परिसर / पत्ता: ${place.trim()}` : "",
-    price.trim() ? `किंमत: ${price.trim()}` : "",
-  ].filter(Boolean);
-  const missingDetails = profile === "Puneri Khaugalli"
-    ? [business.trim() ? "" : "दुकानाचे नाव", place.trim() ? "" : "परिसर / पत्ता", price.trim() ? "" : "किंमत"].filter(Boolean)
-    : [place.trim() ? "" : "नेमके ठिकाण", price.trim() ? "" : "अंतर / प्रवेश शुल्क (लागू असल्यास)"].filter(Boolean);
-
-  const marathiSection = `🎬 3 Hook पर्याय (${hookStyle})\n1. ${profile === "Satara Bloggers" ? `सह्याद्रीच्या कुशीतलं हे ठिकाण पाहिलंय का? ${topic.trim()}!` : `${topic.trim()} — पुण्यातल्या खवय्यांनी चाखलंय का?`}\n2. ${profile === "Satara Bloggers" ? "हा नजारा पाहण्यासाठी इथपर्यंत याल का?" : "एका घासात एवढी चव? आजचा honest review!"}\n3. ${profile === "Satara Bloggers" ? "साताऱ्याची ही जागा अजूनही अनेकांना माहीत नाही!" : "पुण्याची ही खाद्य-जागा तुमच्या list मध्ये आहे का?"}\n\n⏱️ ${reelDuration}-second scene-by-scene script\n0–3s · Hook: ${topic.trim()} चा सर्वात लक्षवेधी shot + पहिला hook.\n3–${Math.round(reelDuration * 0.35)}s · Context: तुमच्या video मध्ये दिसणारा खरा अनुभव/परिसर दाखवा.\n${Math.round(reelDuration * 0.35)}–${Math.round(reelDuration * 0.75)}s · Main: तुमची नोंद आणि खात्रीचे तपशील सांगा.${notes.trim() ? ` Creator note: ${notes.trim()}` : " [ADD VERIFIED DETAIL]"}\n${Math.round(reelDuration * 0.75)}–${reelDuration}s · Payoff + CTA: तुमचे मत सांगा; “अशी आणखी मराठी ठिकाणं पाहायला follow करा!”\n\n🎙️ Voice-over script\n“आज आपण पाहतोय ${topic.trim()}. ${notes.trim() || "[तुमचा प्रत्यक्ष अनुभव इथे सांगा]"} ${suppliedDetails.length ? suppliedDetails.join(", ") : "[खात्रीचे नाव, ठिकाण, किंमत असल्यास जोडा]"} तुमचं मत comment करा आणि पुढच्या reel साठी follow करा!”\n\n📱 On-screen subtitles\n${videoTitle.trim() || topic.trim()} · प्रत्येक scene साठी लहान, वाचनीय subtitles ठेवा.\n\n📝 Caption\n${topic.trim()} — ${profile}. ${suppliedDetails.join(" · ") || "[ठिकाण/दुकान/किंमत फक्त खात्री असल्यास लिहा]"}\nतुमचा अनुभव comment करा; पुढच्या reel साठी follow करा!\n\n📣 CTA: Save करा · मित्राला share करा · follow करा.\n🏷️ Hashtags (${allTags.length})\n${allTags.join(" ")}\n\n🔎 Keywords: ${profile === "Satara Bloggers" ? "Satara travel, Sahyadri, Maharashtra forts, local trekking" : "Pune food, Pune street food, food review, Marathi food vlog"}\n🖼️ Thumbnail title: ${videoTitle.trim() || (Marathi ? topic.trim() : `Discover: ${topic.trim()}`)}\n\n❓ Publish करण्याआधी पडताळा: ${missingDetails.length ? missingDetails.join(", ") : "सर्व दुकान/ठिकाण/किंमत तपशील video शी जुळतात का ते पाहा."}`;
-  const englishSection = `🎬 3 hook options (${hookStyle})\n1. ${profile === "Satara Bloggers" ? `Would you trek all the way for this Sahyadri view? ${topic.trim()}!` : `Pune foodies, have you tried ${topic.trim()}?`}\n2. ${profile === "Satara Bloggers" ? "This hidden Satara view deserves a spot on your list!" : "One bite, one honest review — worth the hype?"}\n3. ${profile === "Satara Bloggers" ? "Save this Maharashtra escape for your next weekend!" : "Is this Pune's next must-try food stop?"}\n\n⏱️ ${reelDuration}-second shot plan\n0–3s · Open with the strongest real clip and hook.\n3–${Math.round(reelDuration * 0.35)}s · Set the scene using details actually visible in your footage.\n${Math.round(reelDuration * 0.35)}–${Math.round(reelDuration * 0.75)}s · Story/review: ${notes.trim() || "[ADD YOUR VERIFIED FIRST-HAND DETAIL]"}\n${Math.round(reelDuration * 0.75)}–${reelDuration}s · Payoff + CTA: “Save this reel and follow for more local finds.”\n\n🎙️ Voice-over: “Today we're exploring ${topic.trim()}. ${notes.trim() || "[Add your genuine first-hand experience]"} ${suppliedDetails.join(", ") || "[Only add verified location, shop or price]"} What should we try next? Comment below and follow!”\n\n📝 Caption: ${topic.trim()} — ${profile}. ${suppliedDetails.join(" · ") || "[Add verified details only]"} Share your experience in the comments.\n📣 CTA: Save · Share · Follow.\n🏷️ Hashtags (${allTags.length}): ${allTags.join(" ")}\n🔎 Keywords: ${profile === "Satara Bloggers" ? "Satara travel, Sahyadri, Maharashtra forts, local trekking" : "Pune food, Pune street food, food review, Marathi food vlog"}\n🖼️ Thumbnail title: ${videoTitle.trim() || `Discover: ${topic.trim()}`}\n\n❓ Verify before publishing: ${missingDetails.length ? missingDetails.join(", ") : "confirm every shop/location/price detail against the video."}`;
-  return `✍️ ${format} · ${profile} · ${language}\n${topic.trim()} — ${tone} · ${reelDuration}s\n${suppliedDetails.length ? `\n✅ Creator-provided facts: ${suppliedDetails.join(" · ")}\n` : ""}\n${Marathi ? `${marathiSection}\n\n` : ""}${English ? englishSection : ""}\n\n⚠️ Viral reach ची हमी नाही. Publish करण्यापूर्वी facts व subtitles तपासा.`;
 }
